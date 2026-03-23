@@ -1,0 +1,850 @@
+/* ============================================
+   SwipePlay — Tinder-Style YouTube Playlist Viewer
+   No API key required.
+   ============================================ */
+
+'use strict';
+
+// ============================================
+// STATE
+// ============================================
+
+const STORAGE_KEY = 'swipeplay_playlists';
+
+const state = {
+  playlists: [],          // { id, playlistId, originalTitle, customTitle, videoIds, videoCount, addedAt }
+  activePlaylist: null,
+  currentIndex: 0,
+  videoMeta: {},          // { videoId: { title, channel } }
+  userInteracted: false,
+  ytReady: false,
+  player: null,
+  isDragging: false,
+  renamingId: null,
+};
+
+// ============================================
+// DOM REFERENCES
+// ============================================
+
+const dom = {
+  homeView:       () => document.getElementById('home-view'),
+  playerView:     () => document.getElementById('player-view'),
+  playlistGrid:   () => document.getElementById('playlist-grid'),
+  emptyState:     () => document.getElementById('empty-state'),
+  addForm:        () => document.getElementById('add-playlist-form'),
+  urlInput:       () => document.getElementById('playlist-url-input'),
+  addBtn:         () => document.getElementById('add-playlist-btn'),
+  loadingInd:     () => document.getElementById('loading-indicator'),
+  errorMsg:       () => document.getElementById('error-message'),
+  cardStack:      () => document.getElementById('card-stack'),
+  playerCounter:  () => document.getElementById('player-counter'),
+  btnBack:        () => document.getElementById('btn-back'),
+  btnPrev:        () => document.getElementById('btn-prev'),
+  btnNext:        () => document.getElementById('btn-next'),
+  renameModal:    () => document.getElementById('rename-modal'),
+  renameInput:    () => document.getElementById('rename-input'),
+  renameCancel:   () => document.getElementById('rename-cancel'),
+  renameConfirm:  () => document.getElementById('rename-confirm'),
+  toastContainer: () => document.getElementById('toast-container'),
+};
+
+// ============================================
+// STORAGE
+// ============================================
+
+function loadPlaylists() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    state.playlists = raw ? JSON.parse(raw) : [];
+  } catch {
+    state.playlists = [];
+  }
+}
+
+function savePlaylists() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.playlists));
+  } catch {
+    // Storage full or blocked
+  }
+}
+
+// ============================================
+// YOUTUBE IFRAME API
+// ============================================
+
+// Global callback required by the YouTube IFrame API
+window.onYouTubeIframeAPIReady = function () {
+  state.ytReady = true;
+};
+
+// Dynamically inject the YouTube API script to prevent race conditions
+(function loadYouTubeAPI() {
+  const tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  const firstScriptTag = document.getElementsByTagName('script')[0] || document.head.appendChild(document.createElement('script'));
+  firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+})();
+
+function waitForYTReady() {
+  return new Promise((resolve) => {
+    if (state.ytReady) return resolve();
+    const check = setInterval(() => {
+      if (state.ytReady) { clearInterval(check); resolve(); }
+    }, 100);
+  });
+}
+
+// ============================================
+// PLAYLIST URL PARSING
+// ============================================
+
+function extractPlaylistId(url) {
+  try {
+    const parsed = new URL(url);
+    // youtube.com/playlist?list=PLxx or youtube.com/watch?v=xx&list=PLxx
+    const list = parsed.searchParams.get('list');
+    if (list) return list;
+  } catch {
+    // Not a valid URL
+  }
+  // Try raw playlist ID
+  if (/^PL[a-zA-Z0-9_-]{16,}$/i.test(url)) return url;
+  return null;
+}
+
+// ============================================
+// FETCH PLAYLIST DATA (KEY-FREE)
+// ============================================
+
+async function fetchPlaylistData(playlistId) {
+  await waitForYTReady();
+
+  return new Promise((resolve, reject) => {
+    // Create a temporary hidden div for the loader player
+    const tmpDiv = document.createElement('div');
+    tmpDiv.id = 'tmp-loader-' + Date.now();
+    tmpDiv.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;';
+    document.body.appendChild(tmpDiv);
+
+    let timeoutId;
+    let resolved = false;
+
+    const loaderPlayer = new YT.Player(tmpDiv.id, {
+      height: '1',
+      width: '1',
+      playerVars: {
+        listType: 'playlist',
+        list: playlistId,
+        autoplay: 0,
+        controls: 0,
+        mute: 1,
+      },
+      events: {
+        onReady: function (event) {
+          // Cue the playlist — the player will load it
+          event.target.cuePlaylist({ list: playlistId, listType: 'playlist' });
+
+          // Poll for the playlist to load
+          let pollCount = 0;
+          const poll = setInterval(() => {
+            pollCount++;
+            const videoIds = event.target.getPlaylist();
+            if (videoIds && videoIds.length > 0) {
+              clearInterval(poll);
+              clearTimeout(timeoutId);
+              if (!resolved) {
+                resolved = true;
+                cleanup();
+                resolve({ videoIds });
+              }
+            } else if (pollCount > 60) {
+              clearInterval(poll);
+              clearTimeout(timeoutId);
+              if (!resolved) {
+                resolved = true;
+                cleanup();
+                reject(new Error('Could not load playlist. It may be private or empty.'));
+              }
+            }
+          }, 250);
+        },
+        onError: function (event) {
+          clearTimeout(timeoutId);
+          if (!resolved) {
+            resolved = true;
+            cleanup();
+            reject(new Error('Failed to load playlist. Check the URL and try again.'));
+          }
+        }
+      }
+    });
+
+    function cleanup() {
+      try {
+        if (loaderPlayer && loaderPlayer.destroy) loaderPlayer.destroy();
+      } catch { /* ignore */ }
+      const el = document.getElementById(tmpDiv.id);
+      if (el) el.remove();
+    }
+
+    timeoutId = setTimeout(() => {
+      if (!resolved) {
+        resolved = true;
+        cleanup();
+        reject(new Error('Timed out loading playlist. Try again.'));
+      }
+    }, 20000);
+  });
+}
+
+// ============================================
+// FETCH VIDEO METADATA VIA NOEMBED
+// ============================================
+
+async function fetchVideoMeta(videoId) {
+  if (state.videoMeta[videoId]) return state.videoMeta[videoId];
+
+  try {
+    const res = await fetch(
+      `https://noembed.com/embed?url=https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
+    );
+    if (!res.ok) throw new Error('Noembed error');
+    const data = await res.json();
+    const meta = {
+      title: data.title || 'Untitled Video',
+      channel: data.author_name || '',
+    };
+    state.videoMeta[videoId] = meta;
+    return meta;
+  } catch {
+    return { title: 'Video', channel: '' };
+  }
+}
+
+// Batch-fetch metadata for visible videos
+async function prefetchVideoMeta(videoIds) {
+  const promises = videoIds.map((id) => fetchVideoMeta(id));
+  await Promise.allSettled(promises);
+}
+
+// ============================================
+// THUMBNAIL HELPER
+// ============================================
+
+function getThumbnailUrl(videoId) {
+  return `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+}
+
+// ============================================
+// TOAST NOTIFICATIONS
+// ============================================
+
+function showToast(message, duration = 2500) {
+  const container = dom.toastContainer();
+  const toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.textContent = message;
+  container.appendChild(toast);
+
+  setTimeout(() => {
+    toast.classList.add('exit');
+    toast.addEventListener('animationend', () => toast.remove());
+  }, duration);
+}
+
+// ============================================
+// UI — HOME VIEW
+// ============================================
+
+function renderHome() {
+  const grid = dom.playlistGrid();
+  const empty = dom.emptyState();
+
+  if (state.playlists.length === 0) {
+    empty.style.display = 'flex';
+    grid.innerHTML = '';
+    return;
+  }
+
+  empty.style.display = 'none';
+  grid.innerHTML = '';
+
+  state.playlists.forEach((pl, index) => {
+    const card = document.createElement('div');
+    card.className = 'playlist-card';
+    card.style.animationDelay = `${index * 60}ms`;
+    card.setAttribute('data-id', pl.id);
+
+    const thumbVideoId = pl.videoIds && pl.videoIds[0] ? pl.videoIds[0] : '';
+    const thumbUrl = thumbVideoId ? getThumbnailUrl(thumbVideoId) : '';
+    const displayTitle = pl.customTitle || pl.originalTitle || 'Untitled Playlist';
+    const videoCount = pl.videoCount || (pl.videoIds ? pl.videoIds.length : 0);
+
+    card.innerHTML = `
+      <div class="playlist-card-thumb">
+        ${thumbUrl ? `<img src="${thumbUrl}" alt="${sanitize(displayTitle)}" loading="lazy">` : ''}
+        <span class="video-count-badge">${videoCount} video${videoCount !== 1 ? 's' : ''}</span>
+      </div>
+      <div class="playlist-card-info">
+        <div class="playlist-card-title">${sanitize(displayTitle)}</div>
+        <div class="playlist-card-meta">${pl.originalTitle && pl.customTitle ? sanitize(pl.originalTitle) : ''}</div>
+      </div>
+      <div class="playlist-card-actions">
+        <button class="btn-rename" data-id="${pl.id}" aria-label="Rename playlist">Rename</button>
+        <button class="btn-delete" data-id="${pl.id}" aria-label="Delete playlist">Remove</button>
+      </div>
+    `;
+
+    // Click on card (not on buttons) to open player
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.playlist-card-actions')) return;
+      openPlayer(pl.id);
+    });
+
+    grid.appendChild(card);
+  });
+
+  // Bind action buttons
+  grid.querySelectorAll('.btn-rename').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openRenameModal(btn.dataset.id);
+    });
+  });
+
+  grid.querySelectorAll('.btn-delete').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removePlaylist(btn.dataset.id);
+    });
+  });
+}
+
+function sanitize(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+// ============================================
+// PLAYLIST MANAGEMENT
+// ============================================
+
+async function addPlaylist(url) {
+  const playlistId = extractPlaylistId(url);
+  if (!playlistId) {
+    showError('Invalid YouTube playlist URL.');
+    return;
+  }
+
+  // Check duplicate
+  if (state.playlists.some((p) => p.playlistId === playlistId)) {
+    showError('This playlist is already added.');
+    return;
+  }
+
+  showLoading(true);
+  clearError();
+
+  try {
+    const data = await fetchPlaylistData(playlistId);
+    const videoIds = data.videoIds;
+
+    // Fetch first video title for playlist naming
+    let originalTitle = 'YouTube Playlist';
+    try {
+      const meta = await fetchVideoMeta(videoIds[0]);
+      originalTitle = meta.channel ? `Playlist by ${meta.channel}` : 'YouTube Playlist';
+    } catch { /* use default */ }
+
+    const playlist = {
+      id: generateId(),
+      playlistId,
+      originalTitle,
+      customTitle: '',
+      videoIds,
+      videoCount: videoIds.length,
+      addedAt: Date.now(),
+    };
+
+    state.playlists.unshift(playlist);
+    savePlaylists();
+    renderHome();
+    showToast(`Playlist added — ${videoIds.length} videos`);
+    dom.urlInput().value = '';
+
+    // Prefetch metadata for first few videos in background
+    prefetchVideoMeta(videoIds.slice(0, 5));
+  } catch (err) {
+    showError(err.message || 'Failed to load playlist.');
+  } finally {
+    showLoading(false);
+  }
+}
+
+function removePlaylist(id) {
+  state.playlists = state.playlists.filter((p) => p.id !== id);
+  savePlaylists();
+  renderHome();
+  showToast('Playlist removed');
+}
+
+function renamePlaylist(id, newName) {
+  const pl = state.playlists.find((p) => p.id === id);
+  if (pl) {
+    pl.customTitle = newName.trim();
+    savePlaylists();
+    renderHome();
+    showToast('Playlist renamed');
+  }
+}
+
+function generateId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+// ============================================
+// UI HELPERS
+// ============================================
+
+function showLoading(show) {
+  dom.loadingInd().classList.toggle('visible', show);
+  dom.addBtn().disabled = show;
+}
+
+function showError(msg) {
+  const el = dom.errorMsg();
+  el.textContent = msg;
+  el.classList.add('visible');
+}
+
+function clearError() {
+  const el = dom.errorMsg();
+  el.textContent = '';
+  el.classList.remove('visible');
+}
+
+// ============================================
+// RENAME MODAL
+// ============================================
+
+function openRenameModal(id) {
+  state.renamingId = id;
+  const pl = state.playlists.find((p) => p.id === id);
+  const input = dom.renameInput();
+  input.value = pl.customTitle || pl.originalTitle || '';
+  dom.renameModal().classList.add('active');
+  setTimeout(() => input.focus(), 100);
+}
+
+function closeRenameModal() {
+  state.renamingId = null;
+  dom.renameModal().classList.remove('active');
+}
+
+// ============================================
+// PLAYER VIEW
+// ============================================
+
+function switchView(showPlayer) {
+  const home = dom.homeView();
+  const player = dom.playerView();
+
+  if (showPlayer) {
+    home.classList.remove('active');
+    player.classList.add('active');
+    document.body.classList.add('no-scroll');
+  } else {
+    player.classList.remove('active');
+    home.classList.add('active');
+    document.body.classList.remove('no-scroll');
+  }
+}
+
+async function openPlayer(playlistId) {
+  const pl = state.playlists.find((p) => p.id === playlistId);
+  if (!pl || !pl.videoIds || pl.videoIds.length === 0) return;
+
+  state.activePlaylist = pl;
+  state.currentIndex = 0;
+  state.userInteracted = false;
+
+  switchView(true);
+  updateCounter();
+  await buildCardStack();
+}
+
+function closePlayer() {
+  destroyPlayer();
+  state.activePlaylist = null;
+  state.currentIndex = 0;
+  dom.cardStack().innerHTML = '';
+  switchView(false);
+}
+
+function updateCounter() {
+  if (!state.activePlaylist) return;
+  const total = state.activePlaylist.videoIds.length;
+  dom.playerCounter().textContent = `${state.currentIndex + 1} / ${total}`;
+}
+
+// ============================================
+// CARD STACK
+// ============================================
+
+async function buildCardStack() {
+  const stack = dom.cardStack();
+  stack.innerHTML = '';
+
+  const pl = state.activePlaylist;
+  if (!pl) return;
+
+  const total = pl.videoIds.length;
+  const indicesToShow = [];
+
+  // Show current, next, and one behind
+  for (let offset = 2; offset >= 0; offset--) {
+    const idx = state.currentIndex + offset;
+    if (idx < total) indicesToShow.push(idx);
+  }
+
+  // Prefetch meta for current + next few
+  const metaIds = pl.videoIds.slice(state.currentIndex, state.currentIndex + 5);
+  prefetchVideoMeta(metaIds);
+
+  for (const idx of indicesToShow) {
+    const videoId = pl.videoIds[idx];
+    const card = createCard(videoId, idx);
+
+    if (idx === state.currentIndex) {
+      card.classList.add('active');
+      setupSwipeHandlers(card);
+    } else if (idx === state.currentIndex + 1) {
+      card.classList.add('next');
+    } else {
+      card.classList.add('behind');
+    }
+
+    stack.appendChild(card);
+  }
+
+  // Load player for active card
+  await loadPlayerForCard(state.currentIndex);
+}
+
+function createCard(videoId, index) {
+  const card = document.createElement('div');
+  card.className = 'swipe-card';
+  card.setAttribute('data-index', index);
+  card.setAttribute('data-video-id', videoId);
+
+  card.innerHTML = `
+    <div class="video-player-container">
+      <div class="video-iframe-wrap" id="player-wrap-${index}">
+        <img src="${getThumbnailUrl(videoId)}" alt="" style="width:100%;height:100%;object-fit:cover;">
+      </div>
+    </div>
+    <div class="swipe-overlay" aria-label="Swipe to change video">
+      <div class="video-info-overlay">
+        <div class="video-info-title" id="video-title-${index}">Loading…</div>
+        <div class="video-info-channel" id="video-channel-${index}"></div>
+        <div class="drag-handle-container">
+          <div class="drag-handle"></div>
+        </div>
+      </div>
+    </div>
+    <div class="swipe-indicator left">Prev</div>
+    <div class="swipe-indicator right">Next</div>
+  `;
+
+  // Load title async
+  fetchVideoMeta(videoId).then((meta) => {
+    const titleEl = card.querySelector(`#video-title-${index}`);
+    const chanEl = card.querySelector(`#video-channel-${index}`);
+    if (titleEl) titleEl.textContent = meta.title;
+    if (chanEl) chanEl.textContent = meta.channel;
+  });
+
+  return card;
+}
+
+// ============================================
+// YOUTUBE PLAYER MANAGEMENT
+// ============================================
+
+async function loadPlayerForCard(index) {
+  await waitForYTReady();
+  destroyPlayer();
+
+  const pl = state.activePlaylist;
+  if (!pl || index >= pl.videoIds.length) return;
+
+  const videoId = pl.videoIds[index];
+  const wrapId = `player-wrap-${index}`;
+  const wrap = document.getElementById(wrapId);
+  if (!wrap) return;
+
+  // Clear thumbnail
+  wrap.innerHTML = '';
+
+  // Create player div
+  const playerDiv = document.createElement('div');
+  playerDiv.id = `yt-player-${index}`;
+  wrap.appendChild(playerDiv);
+
+  state.player = new YT.Player(playerDiv.id, {
+    videoId: videoId,
+    width: '100%',
+    height: '100%',
+    playerVars: {
+      autoplay: 1,
+      mute: state.userInteracted ? 0 : 1,
+      controls: 1,
+      modestbranding: 1,
+      rel: 0,
+      fs: 1,
+      playsinline: 1,
+      iv_load_policy: 3,   // hide annotations
+      cc_load_policy: 0,
+    },
+    events: {
+      onReady: (event) => {
+        event.target.playVideo();
+      },
+      onStateChange: (event) => {
+        // When video ends, auto-advance
+        if (event.data === YT.PlayerState.ENDED) {
+          navigateNext();
+        }
+      },
+      onError: (event) => {
+        // Skip errored videos
+        console.warn('Player error for video', videoId, 'code:', event.data);
+        if (state.currentIndex < pl.videoIds.length - 1) {
+          setTimeout(() => navigateNext(), 500);
+        }
+      }
+    }
+  });
+}
+
+function destroyPlayer() {
+  if (state.player) {
+    try {
+      state.player.stopVideo();
+      state.player.destroy();
+    } catch { /* ignore */ }
+    state.player = null;
+  }
+}
+
+// ============================================
+// SWIPE HANDLING
+// ============================================
+
+function setupSwipeHandlers(card) {
+  const overlay = card.querySelector('.swipe-overlay');
+  if (!overlay) return;
+
+  let startX = 0;
+  let startY = 0;
+  let currentX = 0;
+  let isDragging = false;
+  let hasMoved = false;
+
+  const SWIPE_THRESHOLD = card.offsetWidth * 0.28;
+
+  function onStart(e) {
+    const touch = e.touches ? e.touches[0] : e;
+    startX = touch.clientX;
+    startY = touch.clientY;
+    currentX = 0;
+    isDragging = true;
+    hasMoved = false;
+    card.classList.add('swiping');
+
+    // Mark user interaction for unmuting
+    if (!state.userInteracted) {
+      state.userInteracted = true;
+      if (state.player && state.player.unMute) {
+        try {
+          state.player.unMute();
+          state.player.setVolume(100);
+        } catch { /* ignore */ }
+      }
+    }
+  }
+
+  function onMove(e) {
+    if (!isDragging) return;
+    const touch = e.touches ? e.touches[0] : e;
+    currentX = touch.clientX - startX;
+    const currentY = touch.clientY - startY;
+
+    // If vertical movement is dominant, don't hijack scroll
+    if (!hasMoved && Math.abs(currentY) > Math.abs(currentX)) {
+      isDragging = false;
+      card.classList.remove('swiping');
+      return;
+    }
+
+    hasMoved = true;
+    if (e.cancelable) e.preventDefault();
+
+    const rotation = currentX * 0.06;
+    const opacity = 1 - Math.abs(currentX) / (card.offsetWidth * 1.5);
+    card.style.transform = `translateX(${currentX}px) rotate(${rotation}deg)`;
+
+    // Show swipe indicators
+    const leftInd = card.querySelector('.swipe-indicator.left');
+    const rightInd = card.querySelector('.swipe-indicator.right');
+    if (leftInd) leftInd.style.opacity = currentX < -40 ? Math.min(1, (Math.abs(currentX) - 40) / 80) : 0;
+    if (rightInd) rightInd.style.opacity = currentX > 40 ? Math.min(1, (currentX - 40) / 80) : 0;
+  }
+
+  function onEnd(e) {
+    if (!isDragging && !hasMoved) return;
+    isDragging = false;
+    card.classList.remove('swiping');
+
+    // Reset indicators
+    const leftInd = card.querySelector('.swipe-indicator.left');
+    const rightInd = card.querySelector('.swipe-indicator.right');
+    if (leftInd) leftInd.style.opacity = 0;
+    if (rightInd) rightInd.style.opacity = 0;
+
+    if (Math.abs(currentX) > SWIPE_THRESHOLD) {
+      // Complete the swipe
+      if (currentX > 0) { // Dragged Right
+        card.classList.add('exit-right');
+        navigatePrev(); // Right means Previous (Like Tinder's Like / Back)
+      } else { // Dragged Left
+        card.classList.add('exit-left');
+        navigateNext(); // Left means Next
+      }
+    } else {
+      // Spring back
+      card.style.transform = '';
+    }
+  }
+
+  overlay.addEventListener('mousedown', onStart, { passive: true });
+  overlay.addEventListener('touchstart', onStart, { passive: true });
+  window.addEventListener('mousemove', onMove, { passive: false });
+  window.addEventListener('touchmove', onMove, { passive: false });
+  window.addEventListener('mouseup', onEnd, { passive: true });
+  window.addEventListener('touchend', onEnd, { passive: true });
+
+  // Store cleanup ref
+  card._swipeCleanup = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('touchmove', onMove);
+    window.removeEventListener('mouseup', onEnd);
+    window.removeEventListener('touchend', onEnd);
+  };
+}
+
+// ============================================
+// NAVIGATION
+// ============================================
+
+function navigateNext() {
+  const pl = state.activePlaylist;
+  if (!pl) return;
+
+  if (state.currentIndex < pl.videoIds.length - 1) {
+    state.currentIndex++;
+    updateCounter();
+    rebuildCards();
+  } else {
+    showToast('End of playlist');
+  }
+}
+
+function navigatePrev() {
+  if (state.currentIndex > 0) {
+    state.currentIndex--;
+    updateCounter();
+    rebuildCards();
+  } else {
+    showToast('Beginning of playlist');
+  }
+}
+
+function rebuildCards() {
+  // Clean up old swipe handlers
+  const oldCards = dom.cardStack().querySelectorAll('.swipe-card');
+  oldCards.forEach((c) => {
+    if (c._swipeCleanup) c._swipeCleanup();
+  });
+
+  buildCardStack();
+}
+
+// ============================================
+// EVENT LISTENERS
+// ============================================
+
+function init() {
+  loadPlaylists();
+  renderHome();
+
+  // Add playlist form
+  dom.addForm().addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = dom.urlInput().value.trim();
+    if (url) addPlaylist(url);
+  });
+
+  // Back button
+  dom.btnBack().addEventListener('click', closePlayer);
+
+  // Swipe nav buttons
+  dom.btnPrev().addEventListener('click', navigatePrev);
+  dom.btnNext().addEventListener('click', navigateNext);
+
+  // Rename modal
+  dom.renameCancel().addEventListener('click', closeRenameModal);
+  dom.renameConfirm().addEventListener('click', () => {
+    if (state.renamingId) {
+      renamePlaylist(state.renamingId, dom.renameInput().value);
+    }
+    closeRenameModal();
+  });
+  dom.renameInput().addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      dom.renameConfirm().click();
+    }
+  });
+
+  // Close modal on overlay click
+  dom.renameModal().addEventListener('click', (e) => {
+    if (e.target === dom.renameModal()) closeRenameModal();
+  });
+
+  // Keyboard navigation in player
+  document.addEventListener('keydown', (e) => {
+    if (!state.activePlaylist) return;
+    if (e.key === 'ArrowRight') navigateNext();
+    else if (e.key === 'ArrowLeft') navigatePrev();
+    else if (e.key === 'Escape') closePlayer();
+  });
+
+  // Track user interaction globally
+  document.addEventListener('click', () => {
+    state.userInteracted = true;
+  }, { once: true });
+}
+
+// ============================================
+// BOOT
+// ============================================
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}

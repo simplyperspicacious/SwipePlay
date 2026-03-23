@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+  <meta name="description" content="Swipe through YouTube playlists like Tinder. A beautiful, minimalist video viewer.">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>SwipePlay — YouTube Playlist Viewer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+
+    <!-- ====== HOME VIEW ====== -->
+    <div id="home-view" class="view home-view active">
+      <header class="home-header">
+        <h1>SwipePlay</h1>
+        <p>Paste a YouTube playlist link. Swipe to explore.</p>
+      </header>
+
+      <div class="add-playlist-container">
+        <form id="add-playlist-form" class="add-playlist-form" autocomplete="off">
+          <input
+            id="playlist-url-input"
+            type="url"
+            placeholder="Paste YouTube playlist URL…"
+            aria-label="YouTube playlist URL"
+            required
+          >
+          <button id="add-playlist-btn" type="submit">Add</button>
+        </form>
+        <div id="loading-indicator" class="loading-indicator">
+          <div class="spinner"></div>
+          <span>Loading playlist…</span>
+        </div>
+        <div id="error-message" class="error-message"></div>
+      </div>
+
+      <div id="empty-state" class="empty-state">
+        <div class="empty-state-icon">▶</div>
+        <h3>No playlists yet</h3>
+        <p>Add a YouTube playlist above to start swiping through videos.</p>
+      </div>
+
+      <div id="playlist-grid" class="playlist-grid"></div>
+    </div>
+
+    <!-- ====== PLAYER VIEW ====== -->
+    <div id="player-view" class="view player-view">
+      <div class="player-top-bar">
+        <button id="btn-back" class="btn-back" aria-label="Go back">
+          <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          <span>Back</span>
+        </button>
+        <div id="player-counter" class="player-counter">1 / 1</div>
+      </div>
+
+      <div id="card-stack" class="card-stack"></div>
+
+      <div class="swipe-nav">
+        <button id="btn-prev" class="btn-prev" aria-label="Previous video">
+          <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+        </button>
+        <button id="btn-next" class="btn-next" aria-label="Next video">
+          <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M8.59 16.59L10 18l6-6-6-6-1.41 1.41L13.17 12z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- ====== RENAME MODAL ====== -->
+    <div id="rename-modal" class="modal-overlay">
+      <div class="modal">
+        <h3>Rename Playlist</h3>
+        <input id="rename-input" type="text" placeholder="Enter new name…" aria-label="New playlist name" maxlength="80">
+        <div class="modal-actions">
+          <button id="rename-cancel" class="btn-cancel">Cancel</button>
+          <button id="rename-confirm" class="btn-confirm">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====== TOAST CONTAINER ====== -->
+    <div id="toast-container" class="toast-container"></div>
+
+  </div>
+
+  <!-- Scripts -->
+  <script src="app.js"></script>
+</body>
+</html>
