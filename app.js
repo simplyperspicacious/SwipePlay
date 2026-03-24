@@ -482,6 +482,7 @@ async function openPlayer(playlistId) {
 }
 
 function closePlayer() {
+  evaluateWatchThreshold();
   destroyPlayer();
   state.activePlaylist = null;
   state.currentIndex = 0;
@@ -620,8 +621,9 @@ async function loadPlayerForCard(index) {
         event.target.playVideo();
       },
       onStateChange: (event) => {
-        // When video ends, auto-advance
+        // When video ends, mark watched and auto-advance
         if (event.data === YT.PlayerState.ENDED) {
+          markVideoWatched(state.currentIndex);
           navigateNext();
         }
       },
@@ -753,6 +755,36 @@ function setupSwipeHandlers(card) {
 }
 
 // ============================================
+// PROGRESS TRACKING
+// ============================================
+
+function markVideoWatched(index) {
+  const pl = state.activePlaylist;
+  if (!pl || index >= pl.videoIds.length) return;
+  
+  if (!pl.watchedVideoIds) pl.watchedVideoIds = [];
+  
+  const videoId = pl.videoIds[index];
+  if (!pl.watchedVideoIds.includes(videoId)) {
+    pl.watchedVideoIds.push(videoId);
+    savePlaylists();
+  }
+}
+
+function evaluateWatchThreshold() {
+  if (state.player && state.player.getCurrentTime && state.player.getDuration) {
+    try {
+      const current = state.player.getCurrentTime();
+      const total = state.player.getDuration();
+      // Mark watched if they watched more than 85%
+      if (total > 0 && (current / total) > 0.85) {
+        markVideoWatched(state.currentIndex);
+      }
+    } catch { /* ignore if player not ready */ }
+  }
+}
+
+// ============================================
 // NAVIGATION
 // ============================================
 
@@ -764,6 +796,7 @@ function saveCurrentIndex() {
 }
 
 function navigateNext() {
+  evaluateWatchThreshold();
   const pl = state.activePlaylist;
   if (!pl) return;
 
@@ -778,6 +811,7 @@ function navigateNext() {
 }
 
 function navigatePrev() {
+  evaluateWatchThreshold();
   if (state.currentIndex > 0) {
     state.currentIndex--;
     saveCurrentIndex();
@@ -844,10 +878,16 @@ function openVideoList() {
     const item = document.createElement('div');
     item.className = 'list-video-item';
     item.dataset.videoId = id;
+    
+    const isWatched = pl.watchedVideoIds && pl.watchedVideoIds.includes(id);
     if (i === state.currentIndex) item.classList.add('playing-now');
+    if (isWatched) item.classList.add('watched');
+    
+    const watchedBadge = isWatched ? `<div class="watched-badge"><svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>Watched</div>` : '';
     
     item.innerHTML = `
       <div class="list-video-thumb" style="background-image: url('https://img.youtube.com/vi/${id}/mqdefault.jpg')">
+        ${watchedBadge}
         <div class="list-video-index">${i + 1}</div>
       </div>
       <div class="list-video-info">

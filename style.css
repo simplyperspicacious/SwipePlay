@@ -1124,6 +1124,37 @@ img {
   border: 1px solid var(--accent);
 }
 
+/* Watched State */
+.list-video-item.watched .list-video-thumb {
+  opacity: 0.6;
+  filter: grayscale(0.8);
+}
+.list-video-item.watched .list-video-title {
+  color: var(--text-secondary);
+}
+
+.watched-badge {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: var(--weight-bold);
+  border-radius: var(--radius-sm);
+  z-index: 1;
+}
+
+.watched-badge svg {
+  width: 20px;
+  height: 20px;
+  margin-bottom: 2px;
+  fill: #34c759; /* Apple green */
+}
+
 .list-video-thumb {
   position: relative;
   width: 140px;
