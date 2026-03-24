@@ -1402,6 +1402,7 @@ img {
    ============================================ */
 
 .btn-insights {
+  display: none !important;
   pointer-events: auto; /* Fix: Re-enable clicks inside the non-interactive info overlay */
   position: absolute;
   bottom: var(--space-md);
@@ -1507,6 +1508,7 @@ img {
 .ai-content strong { color: #fff; }
 
 .btn-settings-floating {
+  display: none !important;
   position: absolute;
   top: var(--space-xl);
   right: var(--space-lg);

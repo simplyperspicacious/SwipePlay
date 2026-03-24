@@ -1039,45 +1039,137 @@ window.openAISummary = async function(videoId) {
   }
 
   const aiBox = dom.aiContentBox();
-  aiBox.innerHTML = '<div class="spinner" style="margin:20px auto;"></div><p style="text-align:center;">Fetching transcript proxy...</p>';
   dom.aiModal().classList.add('active');
 
+  // ── Transcript fetch: own Vercel API first, CORS-proxy fallback for local dev ──
+  async function fetchTranscript(vid) {
+
+    // 1. Try our own Vercel serverless endpoint first (production path — zero rate limits)
+    try {
+      const res = await fetch(`/api/transcript?id=${vid}`, { signal: AbortSignal.timeout(15000) });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.text?.length > 80) {
+          console.log('[SwipePlay] Transcript via Vercel proxy, length:', data.text.length);
+          return data.text;
+        }
+      }
+    } catch (e) {
+      console.warn('[SwipePlay] Vercel proxy unreachable:', e.message);
+    }
+
+    // 2. Fallback: scrape YouTube page via public CORS proxies
+    console.log('[SwipePlay] Attempting CORS proxy fallback...');
+    const ytPageUrl = `https://www.youtube.com/watch?v=${vid}`;
+    const proxies = [
+      { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(ytPageUrl)}`, raw: true },
+      { url: `https://api.allorigins.win/get?url=${encodeURIComponent(ytPageUrl)}`, raw: false },
+    ];
+
+    let pageHtml = null;
+    for (const proxy of proxies) {
+      try {
+        const res = await fetch(proxy.url, { signal: AbortSignal.timeout(12000) });
+        if (!res.ok) continue;
+        pageHtml = proxy.raw ? await res.text() : (await res.json()).contents;
+        if (pageHtml?.length > 5000) break;
+      } catch (_) {}
+    }
+    if (!pageHtml) return null;
+
+    // Parse ytInitialPlayerResponse
+    const marker = 'ytInitialPlayerResponse = ';
+    const markerIdx = pageHtml.indexOf(marker);
+    if (markerIdx === -1) return null;
+    const jsonStart = markerIdx + marker.length;
+    let jsonEnd = -1;
+    for (const end of ['};var ', '};\n\nvar ', '};(function', '};\n\n//']) {
+      const idx = pageHtml.indexOf(end, jsonStart);
+      if (idx !== -1 && (jsonEnd === -1 || idx < jsonEnd)) jsonEnd = idx + 1;
+    }
+    if (jsonEnd === -1) jsonEnd = pageHtml.indexOf(';</script>', jsonStart);
+    if (jsonEnd === -1) return null;
+
+    try {
+      const playerResponse = JSON.parse(pageHtml.substring(jsonStart, jsonEnd));
+      const captionTracks = playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+      if (!captionTracks?.length) return null;
+
+      const track = captionTracks.find(t => t.languageCode === 'en' && !t.kind) ||
+                    captionTracks.find(t => t.languageCode?.startsWith('en')) ||
+                    captionTracks[0];
+
+      const captionUrl = track.baseUrl + '&fmt=json3';
+      for (const proxy of proxies) {
+        try {
+          const capUrl = proxy.raw
+            ? `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(captionUrl)}`
+            : `https://api.allorigins.win/get?url=${encodeURIComponent(captionUrl)}`;
+          const res = await fetch(capUrl, { signal: AbortSignal.timeout(10000) });
+          if (!res.ok) continue;
+          const captionData = proxy.raw ? await res.json() : JSON.parse((await res.json()).contents);
+          const text = captionData.events?.filter(e => e.segs)
+            .map(e => e.segs.map(s => s.utf8 ?? '').join('')).join(' ')
+            .replace(/\n/g, ' ').trim();
+          if (text?.length > 80) return text;
+        } catch (_) {}
+      }
+    } catch (e) { return null; }
+    return null;
+  }
+
   try {
-    // 1. Fetch Transcript from Serverless Proxy bypass
-    const res = await fetch(`/api/transcript?id=${videoId}`);
-    if (!res.ok) throw new Error('Could not fetch transcript. Is it music or missing CC?');
-    
-    const data = await res.json();
-    const transcriptText = data.text;
+    aiBox.innerHTML = '<div class="spinner" style="margin:20px auto;"></div><p style="text-align:center;">Fetching captions...</p>';
+    const transcript = await fetchTranscript(videoId);
 
-    // 2. Call Gemini API
+    if (!transcript) {
+      aiBox.innerHTML = `
+        <div style="text-align:center;">
+          <p style="font-size:2rem; margin-bottom:12px;">🔇</p>
+          <p style="color:var(--text-primary); font-weight:bold; margin-bottom:8px;">No Captions Available</p>
+          <p style="color:var(--text-secondary); font-size:14px;">The Secretary refuses to speculate without a transcript.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const prompt = `You are the ruthless Chief of Staff to a billionaire whose time is worth $10,000/hour. Your job: analyze the EXACT transcript below and extract ROI.
+
+CRITICAL RULES:
+- Base your entire analysis ONLY on the transcript provided below. Do NOT use any prior knowledge or training data.
+- If the topic is not directly actionable for a high-performance executive, rate it Low ROI.
+- Do not hallucinate insights not present in the text.
+
+If the content is educational, technical, or business-related, output EXACTLY this format:
+**VERDICT:** [High/Medium/Low ROI — one sentence based solely on transcript content].
+\u2022 [Key insight #1 — verbatim from transcript, no invention]
+\u2022 [Key insight #2 — verbatim from transcript, no invention]
+\u2022 [Key insight #3 — verbatim from transcript, no invention]
+
+If it is music, ASMR, or entertainment, output EXACTLY:
+**VERDICT:** Entertainment.
+\u2022 Enjoy the break.
+
+Start immediately with **VERDICT:**. Zero preamble.
+
+Transcript:
+${transcript.substring(0, 14000)}`;
+
     aiBox.innerHTML = '<div class="spinner" style="margin:20px auto;"></div><p style="text-align:center;">Synthesizing Executive Summary...</p>';
-    
-    const prompt = `You are the ruthless Chief of Staff to a highly productive billionaire whose time is worth $10,000 an hour. Your only goal is to maximize their return on investment (ROI). 
 
-Read the provided YouTube video transcript. Cut through all creator filler, sponsorships, and pleasantries. 
-
-If the video is educational, technical, or business-related, you must output EXACTLY this format, and nothing else formatted dynamically:
-**VERDICT:** [1 definitive sentence stating if the ROI of watching this full video is High, Medium, or Low, and why].
-• [Actionable Insight #1 - Distill the core thesis. No fluff.]
-• [Actionable Insight #2 - Focus strictly on application or novel data.]
-• [Actionable Insight #3 - What is the bottom-line takeaway?]
-
-If the transcript appears to be music lyrics, ASMR, or pure entertainment, output EXACTLY this format, and nothing else:
-**VERDICT:** Entertainment / Unstructured Audio.
-• Enjoy the break.
-
-Absolutely do not output any introductory or concluding text. Do not say 'Here is your summary'. Start your response immediately with the word **VERDICT:**.
-
-Transcript:\n\n${transcriptText}`;
-
+    // Fast text-only Gemini call (transcript already embedded in prompt)
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
     const geminiRes = await fetch(geminiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [ { parts: [ { text: prompt } ] } ],
-        generationConfig: { temperature: 0.2 }
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 512
+        },
+        // Disable 2.5 Flash's built-in thinking mode — it adds 30+ seconds for no benefit here
+        thinkingConfig: { thinkingBudget: 0 }
       })
     });
 
