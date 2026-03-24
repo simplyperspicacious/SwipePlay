@@ -100,6 +100,13 @@
   padding: 0;
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+  -ms-overflow-style: none;  /* IE and Edge */
+  scrollbar-width: none;  /* Firefox */
+}
+
+/* Chrome, Safari and Opera */
+*::-webkit-scrollbar {
+  display: none;
 }
 
 html {
@@ -124,7 +131,7 @@ body {
 /* Elegant Ambient Background */
 body::before {
   content: '';
-  position: absolute;
+  position: fixed;
   top: -20%;
   left: -20%;
   width: 140%;
@@ -211,6 +218,7 @@ img {
    ============================================ */
 
 .home-view {
+  position: relative;
   padding: var(--space-lg);
   padding-top: calc(var(--safe-area-top) + var(--space-xl));
   padding-bottom: calc(var(--safe-area-bottom) + var(--space-xl));
@@ -1394,6 +1402,7 @@ img {
    ============================================ */
 
 .btn-insights {
+  pointer-events: auto; /* Fix: Re-enable clicks inside the non-interactive info overlay */
   position: absolute;
   bottom: var(--space-md);
   right: var(--space-md);
@@ -1496,3 +1505,29 @@ img {
   left: -15px;
 }
 .ai-content strong { color: #fff; }
+
+.btn-settings-floating {
+  position: absolute;
+  top: var(--space-xl);
+  right: var(--space-lg);
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--bg-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-primary);
+  transition: transform var(--duration-fast), background var(--duration-fast);
+  z-index: 50;
+  border: none;
+  cursor: pointer;
+}
+
+.btn-settings-floating:hover {
+  background: var(--bg-elevated);
+}
+
+.btn-settings-floating:active {
+  transform: scale(0.9);
+}
