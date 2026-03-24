@@ -51,6 +51,16 @@ const dom = {
   renameCancel:   () => document.getElementById('rename-cancel'),
   renameConfirm:  () => document.getElementById('rename-confirm'),
   toastContainer: () => document.getElementById('toast-container'),
+  // App Settings
+  btnSettings:    () => document.getElementById('btn-settings'),
+  settingsModal:  () => document.getElementById('settings-modal'),
+  settingsClose:  () => document.getElementById('settings-close'),
+  settingsSave:   () => document.getElementById('settings-save'),
+  apiKeyInput:    () => document.getElementById('api-key-input'),
+  // AI Overlay
+  aiModal:        () => document.getElementById('ai-summary-modal'),
+  aiCloseBtn:     () => document.getElementById('ai-close-btn'),
+  aiContentBox:   () => document.getElementById('ai-content-box')
 };
 
 // ============================================
@@ -557,6 +567,7 @@ function createCard(videoId, index) {
       <div class="video-info-overlay">
         <div class="video-info-title" id="video-title-${index}">Loading…</div>
         <div class="video-info-channel" id="video-channel-${index}"></div>
+        <button class="btn-insights" onclick="openAISummary('${videoId}')">✨ Insights</button>
         <div class="drag-handle-container">
           <div class="drag-handle"></div>
         </div>
@@ -956,6 +967,31 @@ function init() {
     if (e.target === dom.videoListModal()) closeVideoList();
   });
 
+  // Settings modal
+  dom.btnSettings().addEventListener('click', () => {
+    dom.apiKeyInput().value = localStorage.getItem('gemini_api_key') || '';
+    dom.settingsModal().classList.add('active');
+  });
+  dom.settingsClose().addEventListener('click', () => {
+    dom.settingsModal().classList.remove('active');
+  });
+  dom.settingsSave().addEventListener('click', () => {
+    const key = dom.apiKeyInput().value.trim();
+    if (key) {
+      localStorage.setItem('gemini_api_key', key);
+      showToast('API Key saved securely to device offline.');
+    } else {
+      localStorage.removeItem('gemini_api_key');
+      showToast('API Key removed.');
+    }
+    dom.settingsModal().classList.remove('active');
+  });
+
+  // AI Modal
+  dom.aiCloseBtn().addEventListener('click', () => {
+    dom.aiModal().classList.remove('active');
+  });
+
   // Rename modal
   dom.renameCancel().addEventListener('click', closeRenameModal);
   dom.renameConfirm().addEventListener('click', () => {
@@ -989,6 +1025,91 @@ function init() {
     state.userInteracted = true;
   }, { once: true });
 }
+
+// ============================================
+// EXECUTIVE SECRETARY AI PIPELINE
+// ============================================
+
+window.openAISummary = async function(videoId) {
+  const apiKey = localStorage.getItem('gemini_api_key');
+  if (!apiKey) {
+    showToast('Please enter your Gemini API Key in Settings first.');
+    dom.settingsModal().classList.add('active');
+    return;
+  }
+
+  const aiBox = dom.aiContentBox();
+  aiBox.innerHTML = '<div class="spinner" style="margin:20px auto;"></div><p style="text-align:center;">Fetching transcript proxy...</p>';
+  dom.aiModal().classList.add('active');
+
+  try {
+    // 1. Fetch Transcript from Serverless Proxy bypass
+    const res = await fetch(`/api/transcript?id=${videoId}`);
+    if (!res.ok) throw new Error('Could not fetch transcript. Is it music or missing CC?');
+    
+    const data = await res.json();
+    const transcriptText = data.text;
+
+    // 2. Call Gemini API
+    aiBox.innerHTML = '<div class="spinner" style="margin:20px auto;"></div><p style="text-align:center;">Synthesizing Executive Summary...</p>';
+    
+    const prompt = `You are the ruthless Chief of Staff to a highly productive billionaire whose time is worth $10,000 an hour. Your only goal is to maximize their return on investment (ROI). 
+
+Read the provided YouTube video transcript. Cut through all creator filler, sponsorships, and pleasantries. 
+
+If the video is educational, technical, or business-related, you must output EXACTLY this format, and nothing else formatted dynamically:
+**VERDICT:** [1 definitive sentence stating if the ROI of watching this full video is High, Medium, or Low, and why].
+• [Actionable Insight #1 - Distill the core thesis. No fluff.]
+• [Actionable Insight #2 - Focus strictly on application or novel data.]
+• [Actionable Insight #3 - What is the bottom-line takeaway?]
+
+If the transcript appears to be music lyrics, ASMR, or pure entertainment, output EXACTLY this format, and nothing else:
+**VERDICT:** Entertainment / Unstructured Audio.
+• Enjoy the break.
+
+Absolutely do not output any introductory or concluding text. Do not say 'Here is your summary'. Start your response immediately with the word **VERDICT:**.
+
+Transcript:\n\n${transcriptText}`;
+
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+    const geminiRes = await fetch(geminiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [ { parts: [ { text: prompt } ] } ],
+        generationConfig: { temperature: 0.2 }
+      })
+    });
+
+    if (!geminiRes.ok) throw new Error('API Key invalid or rate limit exceeded.');
+    const geminiData = await geminiRes.json();
+    let resultText = geminiData.candidates[0].content.parts[0].text;
+
+    // Fast Markdown Parser string transform
+    resultText = resultText.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    const lines = resultText.split('\n');
+    let htmlContent = '';
+    let inList = false;
+
+    lines.forEach(line => {
+      line = line.trim();
+      if (!line) return;
+      if (line.startsWith('•') || line.startsWith('-') || line.startsWith('*')) {
+        if (!inList) { htmlContent += '<ul>'; inList = true; }
+        htmlContent += `<li>${line.substring(1).trim()}</li>`;
+      } else {
+        if (inList) { htmlContent += '</ul>'; inList = false; }
+        htmlContent += `<p>${line}</p>`;
+      }
+    });
+    if (inList) htmlContent += '</ul>';
+
+    aiBox.innerHTML = htmlContent;
+
+  } catch (err) {
+    aiBox.innerHTML = `<p style="color:var(--destructive); text-align:center;">Error: ${err.message}</p>`;
+  }
+};
 
 // ============================================
 // BOOT
