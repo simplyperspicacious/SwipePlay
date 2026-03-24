@@ -1071,7 +1071,7 @@ Absolutely do not output any introductory or concluding text. Do not say 'Here i
 
 Transcript:\n\n${transcriptText}`;
 
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
     const geminiRes = await fetch(geminiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1081,7 +1081,10 @@ Transcript:\n\n${transcriptText}`;
       })
     });
 
-    if (!geminiRes.ok) throw new Error('API Key invalid or rate limit exceeded.');
+    if (!geminiRes.ok) {
+        const errorData = await geminiRes.json().catch(() => ({}));
+        throw new Error(`Gemini API Error: ${errorData?.error?.message || 'Invalid API Key or Rate Limit'}`);
+    }
     const geminiData = await geminiRes.json();
     let resultText = geminiData.candidates[0].content.parts[0].text;
 
@@ -1107,7 +1110,15 @@ Transcript:\n\n${transcriptText}`;
     aiBox.innerHTML = htmlContent;
 
   } catch (err) {
-    aiBox.innerHTML = `<p style="color:var(--destructive); text-align:center;">Error: ${err.message}</p>`;
+    console.error('Billionaire Secretary Pipeline Failure:', err);
+    aiBox.innerHTML = `
+      <div style="text-align:center;">
+        <svg viewBox="0 0 24 24" width="48" height="48" fill="var(--destructive)" style="margin-bottom:12px;"><path d="M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z"/></svg>
+        <p style="color:var(--text-primary); font-weight:bold; margin-bottom:8px;">Chief of Staff Offline</p>
+        <p style="color:var(--text-secondary); font-size:14px;">${err.message}</p>
+        <p style="color:var(--text-secondary); font-size:12px; margin-top:20px;">Open browser console for full stack trace.</p>
+      </div>
+    `;
   }
 };
 
