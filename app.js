@@ -42,6 +42,10 @@ const dom = {
   btnBack:        () => document.getElementById('btn-back'),
   btnPrev:        () => document.getElementById('btn-prev'),
   btnNext:        () => document.getElementById('btn-next'),
+  btnBrowse:      () => document.getElementById('btn-browse'),
+  videoListModal: () => document.getElementById('video-list-modal'),
+  videoListContainer: () => document.getElementById('video-list-container'),
+  btnCloseList:   () => document.getElementById('btn-close-list'),
   renameModal:    () => document.getElementById('rename-modal'),
   renameInput:    () => document.getElementById('rename-input'),
   renameCancel:   () => document.getElementById('rename-cancel'),
@@ -281,11 +285,12 @@ function renderHome() {
     const thumbUrl = thumbVideoId ? getThumbnailUrl(thumbVideoId) : '';
     const displayTitle = pl.customTitle || pl.originalTitle || 'Untitled Playlist';
     const videoCount = pl.videoCount || (pl.videoIds ? pl.videoIds.length : 0);
+    const resumeText = pl.currentIndex > 0 ? `Resumes at ${pl.currentIndex + 1} / ${videoCount}` : `${videoCount} video${videoCount !== 1 ? 's' : ''}`;
 
     card.innerHTML = `
       <div class="playlist-card-thumb">
         ${thumbUrl ? `<img src="${thumbUrl}" alt="${sanitize(displayTitle)}" loading="lazy">` : ''}
-        <span class="video-count-badge">${videoCount} video${videoCount !== 1 ? 's' : ''}</span>
+        <span class="video-count-badge">${resumeText}</span>
       </div>
       <div class="playlist-card-info">
         <div class="playlist-card-title">${sanitize(displayTitle)}</div>
@@ -468,7 +473,7 @@ async function openPlayer(playlistId) {
   if (!pl || !pl.videoIds || pl.videoIds.length === 0) return;
 
   state.activePlaylist = pl;
-  state.currentIndex = 0;
+  state.currentIndex = pl.currentIndex || 0;
   state.userInteracted = false;
 
   switchView(true);
@@ -481,6 +486,7 @@ function closePlayer() {
   state.activePlaylist = null;
   state.currentIndex = 0;
   dom.cardStack().innerHTML = '';
+  renderHome(); // Re-render to update resume badges
   switchView(false);
 }
 
@@ -750,12 +756,20 @@ function setupSwipeHandlers(card) {
 // NAVIGATION
 // ============================================
 
+function saveCurrentIndex() {
+  if (state.activePlaylist) {
+    state.activePlaylist.currentIndex = state.currentIndex;
+    savePlaylists();
+  }
+}
+
 function navigateNext() {
   const pl = state.activePlaylist;
   if (!pl) return;
 
   if (state.currentIndex < pl.videoIds.length - 1) {
     state.currentIndex++;
+    saveCurrentIndex();
     updateCounter();
     rebuildCards();
   } else {
@@ -766,6 +780,7 @@ function navigateNext() {
 function navigatePrev() {
   if (state.currentIndex > 0) {
     state.currentIndex--;
+    saveCurrentIndex();
     updateCounter();
     rebuildCards();
   } else {
@@ -781,6 +796,95 @@ function rebuildCards() {
   });
 
   buildCardStack();
+}
+
+// ============================================
+// VIDEO LIST BROWSER WITH LAZY LOADING
+// ============================================
+
+let listObserver = null;
+
+function openVideoList() {
+  const modal = dom.videoListModal();
+  const container = dom.videoListContainer();
+  const pl = state.activePlaylist;
+  
+  if (!pl) return;
+
+  container.innerHTML = '';
+  
+  // Setup IntersectionObserver for throttling metadata fetching
+  if (listObserver) listObserver.disconnect();
+  listObserver = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        const item = entry.target;
+        const videoId = item.dataset.videoId;
+        
+        fetchVideoMeta(videoId).then(meta => {
+          const titleEl = item.querySelector('.list-video-title');
+          const channelEl = item.querySelector('.list-video-channel');
+          if (titleEl) {
+            titleEl.textContent = meta.title;
+            titleEl.classList.remove('skeleton');
+          }
+          if (channelEl) {
+            channelEl.textContent = meta.channel;
+            channelEl.classList.remove('skeleton');
+          }
+        });
+        
+        // Stop tracking once fetched
+        listObserver.unobserve(item);
+      }
+    });
+  }, { root: container, rootMargin: '300px' });
+  
+  pl.videoIds.forEach((id, i) => {
+    const item = document.createElement('div');
+    item.className = 'list-video-item';
+    item.dataset.videoId = id;
+    if (i === state.currentIndex) item.classList.add('playing-now');
+    
+    item.innerHTML = `
+      <div class="list-video-thumb" style="background-image: url('https://img.youtube.com/vi/${id}/mqdefault.jpg')">
+        <div class="list-video-index">${i + 1}</div>
+      </div>
+      <div class="list-video-info">
+        <div class="list-video-title skeleton">Loading Title...</div>
+        <div class="list-video-channel skeleton">Channel</div>
+      </div>
+    `;
+    
+    item.addEventListener('click', () => {
+      closeVideoList();
+      if (state.currentIndex !== i) {
+        state.currentIndex = i;
+        saveCurrentIndex();
+        updateCounter();
+        rebuildCards();
+      }
+    });
+    
+    container.appendChild(item);
+    listObserver.observe(item);
+  });
+  
+  modal.classList.add('active');
+  
+  // Auto-scroll to the currently playing video
+  setTimeout(() => {
+    const activeItem = container.querySelector('.playing-now');
+    if (activeItem) activeItem.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, 50);
+}
+
+function closeVideoList() {
+  dom.videoListModal().classList.remove('active');
+  if (listObserver) {
+    listObserver.disconnect();
+    listObserver = null;
+  }
 }
 
 // ============================================
@@ -804,6 +908,13 @@ function init() {
   // Swipe nav buttons
   dom.btnPrev().addEventListener('click', navigatePrev);
   dom.btnNext().addEventListener('click', navigateNext);
+  
+  // Video List buttons
+  dom.btnBrowse().addEventListener('click', openVideoList);
+  dom.btnCloseList().addEventListener('click', closeVideoList);
+  dom.videoListModal().addEventListener('click', (e) => {
+    if (e.target === dom.videoListModal()) closeVideoList();
+  });
 
   // Rename modal
   dom.renameCancel().addEventListener('click', closeRenameModal);
