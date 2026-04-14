@@ -511,6 +511,23 @@ function updateCounter() {
   if (!state.activePlaylist) return;
   const total = state.activePlaylist.videoIds.length;
   dom.playerCounter().textContent = `${state.currentIndex + 1} / ${total}`;
+  updateNavButtons();
+}
+
+function updateNavButtons() {
+  if (!state.activePlaylist) return;
+  const total = state.activePlaylist.videoIds.length;
+  const prevBtn = dom.btnPrev();
+  const nextBtn = dom.btnNext();
+
+  if (prevBtn) {
+    prevBtn.style.visibility = state.currentIndex === 0 ? 'hidden' : 'visible';
+    prevBtn.style.opacity = state.currentIndex === 0 ? '0' : '1';
+  }
+  if (nextBtn) {
+    nextBtn.style.visibility = state.currentIndex >= total - 1 ? 'hidden' : 'visible';
+    nextBtn.style.opacity = state.currentIndex >= total - 1 ? '0' : '1';
+  }
 }
 
 // ============================================

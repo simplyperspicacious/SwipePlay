@@ -849,7 +849,9 @@ img {
   border: 1px solid var(--separator-light);
   transition: transform var(--duration-fast) var(--ease-bounce),
               background var(--duration-fast),
-              box-shadow var(--duration-fast);
+              box-shadow var(--duration-fast),
+              opacity var(--duration-normal) var(--ease-out),
+              visibility var(--duration-normal);
 }
 
 .swipe-nav button:hover {
