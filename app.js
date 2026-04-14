@@ -21,6 +21,8 @@ const state = {
   player: null,
   isDragging: false,
   renamingId: null,
+  loopTarget: 0,
+  currentLoopCount: 0,
 };
 
 // ============================================
@@ -485,6 +487,8 @@ async function openPlayer(playlistId) {
   state.activePlaylist = pl;
   state.currentIndex = pl.currentIndex || 0;
   state.userInteracted = false;
+  state.loopTarget = 0;
+  state.currentLoopCount = 0;
 
   switchView(true);
   updateCounter();
@@ -496,6 +500,8 @@ function closePlayer() {
   destroyPlayer();
   state.activePlaylist = null;
   state.currentIndex = 0;
+  state.loopTarget = 0;
+  state.currentLoopCount = 0;
   dom.cardStack().innerHTML = '';
   renderHome(); // Re-render to update resume badges
   switchView(false);
@@ -567,7 +573,27 @@ function createCard(videoId, index) {
       <div class="video-info-overlay">
         <div class="video-info-title" id="video-title-${index}">Loading…</div>
         <div class="video-info-channel" id="video-channel-${index}"></div>
-        <button class="btn-insights" onclick="openAISummary('${videoId}')">✨ Insights</button>
+        <div class="action-row" style="display:flex; gap:8px; align-items:center; margin-top:8px;">
+          <button class="btn-insights" onclick="openAISummary('${videoId}')">✨ Insights</button>
+          <div class="loop-inline-container" id="loop-container-${index}" style="display:flex; gap:6px; z-index:20; align-items:center;">
+            <button class="btn-loop-inline" onclick="toggleLoop()" id="loop-btn-${index}" aria-label="Repeat this video">
+              <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18">
+                <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
+              </svg>
+              <span class="loop-btn-label" id="loop-label-${index}">Repeat</span>
+            </button>
+            <div class="loop-counter-pill" id="loop-pill-${index}" style="display:none;">
+              <button class="loop-stepper-btn" onclick="decrementLoop(event)" aria-label="Decrease">−</button>
+              <div class="stepper-value-wrap" onclick="focusLoopInput(event)">
+                <span class="loop-display" id="loop-display-${index}">2</span>
+                <input type="number" id="loop-input-${index}" class="loop-stepper-input" min="1" value="2"
+                  style="display:none;" onblur="commitLoopInput(this)" 
+                  onkeydown="if(event.key==='Enter'){this.blur();}">
+              </div>
+              <button class="loop-stepper-btn" onclick="incrementLoop(event)" aria-label="Increase">+</button>
+            </div>
+          </div>
+        </div>
         <div class="drag-handle-container">
           <div class="drag-handle"></div>
         </div>
@@ -586,6 +612,105 @@ function createCard(videoId, index) {
   });
 
   return card;
+}
+
+// loopTarget: 0 = off, -1 = infinite, >0 = custom count
+// Loop states: 'off' | 'infinite' | 'custom'
+// currentLoopCount = which play # we are currently on (1-indexed)
+window.toggleLoop = function() {
+  if (state.loopTarget === 0) {
+    // OFF → INFINITE: just highlight the icon, loop forever
+    state.loopTarget = -1;
+    state.currentLoopCount = 0;
+  } else if (state.loopTarget === -1) {
+    // INFINITE → CUSTOM: show the pill, default to 2 reps
+    // The video is already playing right now = that's play #1
+    state.loopTarget = 2;
+    state.currentLoopCount = 1;
+  } else {
+    // CUSTOM → OFF: turn everything off
+    state.loopTarget = 0;
+    state.currentLoopCount = 0;
+  }
+  updateLoopUI();
+};
+
+window.incrementLoop = function(e) {
+  if (e) { e.stopPropagation(); e.preventDefault(); }
+  if (state.loopTarget > 0) {
+    state.loopTarget++;
+    updateLoopUI();
+  }
+};
+
+window.decrementLoop = function(e) {
+  if (e) { e.stopPropagation(); e.preventDefault(); }
+  if (state.loopTarget > 1 && state.loopTarget > state.currentLoopCount) {
+    // Only allow decrement if new target won't be below current play
+    state.loopTarget--;
+    updateLoopUI();
+  }
+};
+
+window.focusLoopInput = function(e) {
+  if (e) { e.stopPropagation(); e.preventDefault(); }
+  const display = document.getElementById(`loop-display-${state.currentIndex}`);
+  const input = document.getElementById(`loop-input-${state.currentIndex}`);
+  if (!display || !input) return;
+  display.style.display = 'none';
+  input.style.display = 'block';
+  input.value = state.loopTarget > 0 ? state.loopTarget : '';
+  input.focus();
+  input.select();
+};
+
+window.commitLoopInput = function(el) {
+  const parsed = parseInt(el.value, 10);
+  if (!isNaN(parsed) && parsed >= 1) {
+    // Don't allow setting target below current play count
+    state.loopTarget = Math.max(parsed, state.currentLoopCount);
+  }
+  el.style.display = 'none';
+  const display = document.getElementById(`loop-display-${state.currentIndex}`);
+  if (display) display.style.display = '';
+  updateLoopUI();
+};
+
+function updateLoopUI() {
+  const btn = document.getElementById(`loop-btn-${state.currentIndex}`);
+  const pill = document.getElementById(`loop-pill-${state.currentIndex}`);
+  const display = document.getElementById(`loop-display-${state.currentIndex}`);
+  const label = document.getElementById(`loop-label-${state.currentIndex}`);
+  if (!btn || !pill) return;
+
+  if (state.loopTarget === 0) {
+    // OFF
+    btn.classList.remove('active');
+    pill.style.display = 'none';
+    if (label) label.textContent = 'Repeat';
+  } else if (state.loopTarget === -1) {
+    // INFINITE — icon highlighted, no pill, label says "On"
+    btn.classList.add('active');
+    pill.style.display = 'none';
+    if (label) label.textContent = 'Repeating';
+  } else {
+    // CUSTOM — icon highlighted, pill visible with counter
+    btn.classList.add('active');
+    if (pill.style.display === 'none') {
+      pill.style.display = 'flex';
+      pill.classList.remove('pop');
+      void pill.offsetWidth;
+      pill.classList.add('pop');
+    }
+    // Show human-readable progress on the button label
+    if (label) {
+      label.textContent = `Playing ${state.currentLoopCount} of ${state.loopTarget}`;
+    }
+    // Show just the target number in the stepper pill
+    if (display) {
+      display.textContent = state.loopTarget;
+    }
+  }
 }
 
 // ============================================
@@ -632,9 +757,34 @@ async function loadPlayerForCard(index) {
         event.target.playVideo();
       },
       onStateChange: (event) => {
-        // When video ends, mark watched and auto-advance
+        // When video ends, handle loop logic or auto-advance
         if (event.data === YT.PlayerState.ENDED) {
           markVideoWatched(state.currentIndex);
+
+          if (state.loopTarget !== 0) {
+            if (state.loopTarget === -1) {
+              // Infinite: just replay silently
+              state.player.seekTo(0);
+              state.player.playVideo();
+              return;
+            } else {
+              // Custom count: check if we've completed all plays
+              if (state.currentLoopCount < state.loopTarget) {
+                // Not done yet — move to next play
+                state.currentLoopCount++;
+                updateLoopUI();
+                state.player.seekTo(0);
+                state.player.playVideo();
+                return;
+              } else {
+                // All plays completed, reset and advance
+                state.loopTarget = 0;
+                state.currentLoopCount = 0;
+                updateLoopUI();
+              }
+            }
+          }
+
           navigateNext();
         }
       },
@@ -676,6 +826,11 @@ function setupSwipeHandlers(card) {
   const SWIPE_THRESHOLD = card.offsetWidth * 0.28;
 
   function onStart(e) {
+    // Abort if targeting interactive buttons/pills to prevent interference
+    if (e.target.closest('button') || e.target.closest('.loop-counter-pill')) {
+      return;
+    }
+    
     const touch = e.touches ? e.touches[0] : e;
     startX = touch.clientX;
     startY = touch.clientY;
@@ -712,15 +867,26 @@ function setupSwipeHandlers(card) {
     hasMoved = true;
     if (e.cancelable) e.preventDefault();
 
-    const rotation = currentX * 0.06;
-    const opacity = 1 - Math.abs(currentX) / (card.offsetWidth * 1.5);
-    card.style.transform = `translateX(${currentX}px) rotate(${rotation}deg)`;
+    // Check boundaries for strict lock
+    const pl = state.activePlaylist;
+    let effectiveX = currentX;
+    
+    if (pl) {
+      if (currentX > 0 && state.currentIndex === 0) {
+        effectiveX = 0; // STRICT lock right on first video
+      } else if (currentX < 0 && state.currentIndex === pl.videoIds.length - 1) {
+        effectiveX = 0; // STRICT lock left on last video
+      }
+    }
+
+    const rotation = effectiveX * 0.06;
+    card.style.transform = `translateX(${effectiveX}px) rotate(${rotation}deg)`;
 
     // Show swipe indicators
     const leftInd = card.querySelector('.swipe-indicator.left');
     const rightInd = card.querySelector('.swipe-indicator.right');
-    if (leftInd) leftInd.style.opacity = currentX < -40 ? Math.min(1, (Math.abs(currentX) - 40) / 80) : 0;
-    if (rightInd) rightInd.style.opacity = currentX > 40 ? Math.min(1, (currentX - 40) / 80) : 0;
+    if (leftInd) leftInd.style.opacity = currentX < -40 && state.currentIndex < (pl ? pl.videoIds.length - 1 : 0) ? Math.min(1, (Math.abs(currentX) - 40) / 80) : 0;
+    if (rightInd) rightInd.style.opacity = currentX > 40 && state.currentIndex > 0 ? Math.min(1, (currentX - 40) / 80) : 0;
   }
 
   function onEnd(e) {
@@ -735,11 +901,20 @@ function setupSwipeHandlers(card) {
     if (rightInd) rightInd.style.opacity = 0;
 
     if (Math.abs(currentX) > SWIPE_THRESHOLD) {
+      const pl = state.activePlaylist;
       // Complete the swipe
       if (currentX > 0) { // Dragged Right
+        if (pl && state.currentIndex === 0) {
+          card.style.transform = ''; // Spring back
+          return;
+        }
         card.classList.add('exit-right');
         navigatePrev(); // Right means Previous (Like Tinder's Like / Back)
       } else { // Dragged Left
+        if (pl && state.currentIndex === pl.videoIds.length - 1) {
+          card.style.transform = ''; // Spring back
+          return;
+        }
         card.classList.add('exit-left');
         navigateNext(); // Left means Next
       }
@@ -813,6 +988,8 @@ function navigateNext() {
 
   if (state.currentIndex < pl.videoIds.length - 1) {
     state.currentIndex++;
+    state.loopTarget = 0;
+    state.currentLoopCount = 0;
     saveCurrentIndex();
     updateCounter();
     rebuildCards();
@@ -825,6 +1002,8 @@ function navigatePrev() {
   evaluateWatchThreshold();
   if (state.currentIndex > 0) {
     state.currentIndex--;
+    state.loopTarget = 0;
+    state.currentLoopCount = 0;
     saveCurrentIndex();
     updateCounter();
     rebuildCards();
@@ -911,6 +1090,8 @@ function openVideoList() {
       closeVideoList();
       if (state.currentIndex !== i) {
         state.currentIndex = i;
+        state.loopTarget = 0;
+        state.currentLoopCount = 0;
         saveCurrentIndex();
         updateCounter();
         rebuildCards();
