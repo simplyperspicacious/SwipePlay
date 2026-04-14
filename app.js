@@ -1010,8 +1010,6 @@ function navigateNext() {
     saveCurrentIndex();
     updateCounter();
     rebuildCards();
-  } else {
-    showToast('End of playlist');
   }
 }
 
@@ -1024,8 +1022,6 @@ function navigatePrev() {
     saveCurrentIndex();
     updateCounter();
     rebuildCards();
-  } else {
-    showToast('Beginning of playlist');
   }
 }
 
